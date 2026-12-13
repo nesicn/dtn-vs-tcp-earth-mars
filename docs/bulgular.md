@@ -109,22 +109,48 @@ Uçtan uca yol açıkken DTN bir şey kazandırmıyor; avantajı yalnızca yol h
 
 ## Bulgu 3 — TCP'nin sınırı bağlantı kurulumu (Deney 1, g1 ≥ 40 s)
 
-TCP iki farklı şekilde kopuyor (gönderici günlüklerinden):
+TCP iki farklı şekilde kopuyor (gönderici günlükleri ve aktarıcıdaki `hat.pcap`):
 
 | g1 | Gidiş-dönüş | Ne oluyor |
 | --- | --- | --- |
-| 40 s | 80 s | Bağlantı kuruluyor, 46/50 mesaj gönderiliyor, ama mesajlar koşu süresi (220 s) içinde varmıyor; alıcı kapanınca `ECONNRESET`. Sınır: koşu süresi. |
+| 40 s | 80 s | Gönderici 80 s'de bağlandığını sanıyor ve 46/50 mesaj yazıyor, ama alıcı yarım açık bağlantıdan çoktan vazgeçmiş: ACK ve veri ~120 s'de varınca RST dönüyor, gönderici ~160 s'de `ECONNRESET` alıyor (koşu süresi 220 s, yani sebep koşu süresi **değil**). |
 | 80 s | 160 s | Bağlantı hiç kurulamıyor: ~133 s sonra `ETIMEDOUT`. |
 | 160 s | 320 s | Aynı: ~132 s sonra `ETIMEDOUT`. |
 
-Açıklama: SYN'in ilk zaman aşımı 1 s (RFC 6298); Linux SYN'i varsayılan 6 kez tekrarlayıp
-yaklaşık 127 s sonra vazgeçer (`net.ipv4.tcp_syn_retries`). Gidiş-dönüş bundan uzunsa
-(g1 ≳ 64 s) TCP bağlantıyı **hiçbir zaman** kuramaz; daha kısa gecikmelerde kurar ama
-her gidiş-dönüş gecikmeye eklenir (g1 = 20 s'de medyan 58 s ≈ 1,5 gidiş-dönüş + iletim).
+g1 = 40 s'de aktarıcıdaki kayıtta görülen sıra (t0'a göre; t1 ve t3 aynı):
 
-DTN de g1 ≥ 40 s'de %0, çünkü MTCP bağlantısı da TCP: µD3TN aktarıcıya bağlanamadığı için
-bundle'lar Dünya düğümünde bekliyor. Bu, µD3TN'in TCP tabanlı katmanının bir sınırıdır,
-DTN mimarisinin değil (RFC 4838 TCP olmayan, bağlantısız katmanlara da izin verir).
+| Zaman | Olay |
+| --- | --- |
+| 40 s | Dünya'nın SYN'i araca ulaşıyor, araç SYN-ACK gönderiyor |
+| 41–72 s | Araç SYN-ACK'i 5 kez tekrarlıyor (`tcp_synack_retries = 5`), sonra yarım açık bağlantıyı bırakıyor |
+| 80 s | İlk SYN-ACK Dünya'ya ulaşıyor; `connect()` dönüyor |
+| 120 s | Dünya'nın ACK'i ve verisi araca ulaşıyor; araç bağlantıyı tanımıyor, RST gönderiyor |
+| 160 s | RST Dünya'ya ulaşıyor → `ECONNRESET` |
+
+Açıklama: iki ayrı sınır var.
+- **Alıcı tarafı:** SYN-ACK varsayılan 5 kez tekrarlanır, yarım açık bağlantı ~63 s sonra
+  bırakılır (`net.ipv4.tcp_synack_retries`). Gidiş-dönüş ~63 s'den uzunsa gönderenin ACK'i
+  geç kalır ve bağlantı sıfırlanır. g2 = 0,05 s ile eşik g1 ≈ 31 s: g1 = 20 s (gidiş-dönüş
+  40 s) bağlanıyor, g1 = 40 s (80 s) sıfırlanıyor.
+- **Gönderen tarafı:** Linux 6.5+ çekirdekte SYN önce 4 kez doğrusal, sonra üstel aralıklarla
+  tekrarlanır ve ~131 s sonra vazgeçilir (`tcp_syn_retries = 6`,
+  `tcp_syn_linear_timeouts = 4`). Gidiş-dönüş bundan uzunsa (g1 ≥ 80 s) SYN-ACK hiç gelmez.
+
+Çekirdek değerleri (Linux 6.8.0, Colima VM) 13.12.2026'da aynı sanal makineden okundu; VM
+9.12'de, koşulardan sonra yeniden başlatılmıştı. Kurulumumuz bu değerleri değiştirmiyor ve
+ölçülen zaman aşımları (~132–133 s) ile g1 = 40 s kaydı bunlarla uyumlu.
+
+Daha kısa gecikmelerde bağlantı kuruluyor ama her gidiş-dönüş gecikmeye ekleniyor
+(g1 = 20 s'de medyan 58 s ≈ 1,5 gidiş-dönüş + iletim).
+
+DTN de g1 ≥ 40 s'de %0, çünkü MTCP bağlantısı da TCP. g1 = 40 s'de aktarıcının 4225 portunda
+aynı desen görülüyor: aktarıcı SYN-ACK'i ~67 s'ye kadar tekrarlıyor, Dünya'nın ACK'i ve ilk
+bundle'ı ~115 s'de varıyor, aktarıcı bunları onaylamıyor ve Dünya bağlantıyı sonra sıfırlıyor.
+Bu, µD3TN'in TCP tabanlı katmanının bir sınırıdır, DTN mimarisinin değil (RFC 4838 TCP olmayan,
+bağlantısız katmanlara da izin verir).
+
+Düzeltme (13.12.2026): Bu bölümün önceki sürümünde g1 = 40 s için "sınır koşu süresi" yazıyordu;
+paket kaydı bunun yanlış olduğunu gösterdi.
 
 Not: Ön testlerde bir kez g1 = 20 s'de TCP ve DTN %0 çıkmıştı; tam matriste 10/10 koşu
 %100. O test uyku sorunlarının çözülmediği döneme denk geliyordu ve sonuçlarda kullanılmadı.
